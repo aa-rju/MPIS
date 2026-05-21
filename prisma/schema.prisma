@@ -1,0 +1,314 @@
+// prisma/schema.prisma
+// PHASE 1 UPDATE: Added SheetDefinition + SheetPermission models
+// Everything else preserved from original.
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─────────────────────────────────────────
+// ENUMS
+// ─────────────────────────────────────────
+
+enum Role {
+  ADMIN
+  SUPERVISOR
+  EMPLOYEE
+}
+
+enum SheetAction {
+  READ
+  INPUT
+  EDIT
+  DELETE
+}
+
+enum ReportStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  LOCKED
+}
+
+enum VerificationStatus {
+  VERIFIED
+  NA
+  PENDING
+}
+
+enum AssetType {
+  TRUCK
+  MACHINE
+  VEHICLE
+}
+
+// ─────────────────────────────────────────
+// USERS
+// ─────────────────────────────────────────
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         Role     @default(EMPLOYEE)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // Relations
+  sheetPermissions SheetPermission[]
+  auditLogs        AuditLog[]
+}
+
+// ─────────────────────────────────────────
+// SHEET SYSTEM (NEW IN PHASE 1)
+// ─────────────────────────────────────────
+
+/**
+ * SheetDefinition: a named "module" in the system.
+ * Examples: "Diesel Report", "Inventory", "Maintenance Log"
+ *
+ * moduleKey: a machine-readable identifier that the frontend uses
+ * to route to the correct page/component.
+ * e.g. "diesel_report", "inventory", "maintenance"
+ */
+model SheetDefinition {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  moduleKey   String   @unique  // e.g. "diesel_report", "inventory"
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  rates Rate[]
+
+  permissions SheetPermission[]
+}
+
+/**
+ * SheetPermission: one row = one capability.
+ * "User X can perform action Y on sheet Z"
+ *
+ * The compound unique index @@unique([userId, sheetId, action]) ensures:
+ * - No duplicate permissions
+ * - Efficient lookup: "does user X have READ on sheet Y?"
+ *
+ * WHY NOT A BITMASK?
+ * Some systems store permissions as an integer (READ=1, WRITE=2, EDIT=4, DELETE=8)
+ * and use bitwise operations. Simpler storage, but harder to query with SQL,
+ * harder to read, and harder to extend with new action types.
+ * Row-per-action is the cleaner, more maintainable approach.
+ */
+model SheetPermission {
+  id      String      @id @default(cuid())
+  userId  String
+  sheetId String
+  action  SheetAction
+
+  user  User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sheet SheetDefinition @relation(fields: [sheetId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@unique([userId, sheetId, action])
+  @@index([userId])   // fast lookup: "what can this user do?"
+  @@index([sheetId])  // fast lookup: "who has access to this sheet?"
+}
+
+// ─────────────────────────────────────────
+// ASSETS
+// ─────────────────────────────────────────
+
+model Asset {
+  id             String    @id @default(cuid())
+  name           String
+  serialNo       String?   @unique
+  registrationNo String?
+  type           AssetType
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  fuelLogs    FuelDispenseLog[]
+  maintenance MaintenanceReport[]
+}
+
+// ─────────────────────────────────────────
+// INVENTORY
+// ─────────────────────────────────────────
+
+model InventoryItem {
+  id           String   @id @default(cuid())
+  name         String
+  category     String?
+  stock        Decimal  @db.Decimal(12, 2)
+  reorderLevel Decimal? @db.Decimal(12, 2)
+  location     String?
+  serialNo     String?
+  supplier     String?
+  buyingRate   Decimal? @db.Decimal(12, 2)
+  sellingRate  Decimal? @db.Decimal(12, 2)
+  remarks      String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+// ─────────────────────────────────────────
+// RATE TABLE
+// ─────────────────────────────────────────
+
+//model Rate {
+//  id            String   @id @default(cuid())
+//  name          String
+//  enteredRate   Decimal  @db.Decimal(12, 2)
+//  taxableAmount Decimal  @db.Decimal(12, 2)
+//  vatAmount     Decimal  @db.Decimal(12, 2)
+//  isInternal    Boolean
+//  createdAt     DateTime @default(now())
+//  updatedAt     DateTime @updatedAt
+// }
+
+model Rate {
+  id            String   @id @default(cuid())
+
+  sheetId       String
+  sheet         SheetDefinition    @relation(fields: [sheetId], references: [id], onDelete: Cascade)
+
+  name          String
+  enteredRate   Decimal  @db.Decimal(12,2)
+  taxableAmount Decimal  @db.Decimal(12,2)
+  vatAmount     Decimal  @db.Decimal(12,2)
+
+  isInternal    Boolean
+  isActive      Boolean  @default(true)
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+
+
+model FuelIntakeLog {
+  id          String       @id @default(cuid())
+  reportId    String
+  bsYear      Int
+  bsMonth     Int
+  bsDay       Int
+  adDate      DateTime
+  quantity    Decimal      @db.Decimal(12, 2)
+  receiptNo   String?
+  pumpReading String?
+  driverName  String?
+  createdAt   DateTime     @default(now())
+}
+
+model FuelDispenseLog {
+  id         String       @id @default(cuid())
+  reportId   String
+  assetId    String
+  asset      Asset        @relation(fields: [assetId], references: [id])
+  bsYear     Int
+  bsMonth    Int
+  bsDay      Int
+  adDate     DateTime
+  litres     Decimal      @db.Decimal(12, 2)
+  driverName String?
+
+  @@unique([reportId, assetId, bsYear, bsMonth, bsDay])
+}
+
+
+// ─────────────────────────────────────────
+// RAW MATERIAL
+// ─────────────────────────────────────────
+
+model RawMaterialRecord {
+  id           String   @id @default(cuid())
+  materialName String
+  quantity     Decimal  @db.Decimal(12, 2)
+  vehicleNo    String?
+  remarks      String?
+  recordedAt   DateTime @default(now())
+}
+
+// ─────────────────────────────────────────
+// ORDERS
+// ─────────────────────────────────────────
+
+model Order {
+  id            String    @id @default(cuid())
+  productName   String
+  productCode   String?
+  size          String?
+  quantity      Decimal   @db.Decimal(12, 2)
+  details       String?
+  usedFor       String?
+  orderedBy     String
+  orderPlacedAt DateTime
+  receivedAt    DateTime?
+  remarks       String?
+  comments      String?
+  createdAt     DateTime  @default(now())
+}
+
+// ─────────────────────────────────────────
+// MAINTENANCE
+// ─────────────────────────────────────────
+
+model MaintenanceReport {
+  id          String   @id @default(cuid())
+  assetId     String
+  asset       Asset    @relation(fields: [assetId], references: [id])
+  driverName  String?
+  partSerialNo String?
+  cost        Decimal  @db.Decimal(12, 2)
+  remarks     String?
+  verified    Boolean  @default(false)
+  createdAt   DateTime @default(now())
+}
+
+// ─────────────────────────────────────────
+// PLANT REPORT
+// ─────────────────────────────────────────
+
+model PlantReport {
+  id                String    @id @default(cuid())
+  date              DateTime
+  description       String?
+  remarks           String?
+  componentName     String
+  componentDetails  String?
+  componentSerialNo String?
+  maintenanceStart  DateTime?
+  maintenanceEnd    DateTime?
+  plantStartTime    DateTime?
+  plantStopTime     DateTime?
+  checkedByAdmin    Boolean   @default(false)
+  createdAt         DateTime  @default(now())
+}
+
+// ─────────────────────────────────────────
+// AUDIT LOG
+// ─────────────────────────────────────────
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id])
+  entityType String
+  entityId   String
+  action     String
+  oldData    Json?
+  newData    Json?
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([userId])
+}
